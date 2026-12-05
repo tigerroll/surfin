@@ -1,22 +1,25 @@
 # syntax=docker/dockerfile:1
 
 # ==============================================================================
-# Stage 1: go-builder - To install Go tools
+# Stage 1: go-builder - Install Go toolchain and CLI utilities
 # ==============================================================================
 FROM quay.io/fedora/fedora:latest AS go-builder
 
-# Install base dependencies for cloning and downloading, and for Go build
-RUN dnf install -y git unzip curl gcc && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False \
+        git unzip curl gcc \
+    && dnf clean all
 
-# Install goenv from git for version management
-RUN git clone --depth=1 https://github.com/go-nv/goenv.git /opt/goenv
-
-# Install Go and related tools using goenv
 ENV GOENV_ROOT="/opt/goenv"
-ENV PATH="$GOENV_ROOT/bin:$PATH"
-RUN eval "$(goenv init -)" && \
-    goenv install latest && \
-    goenv global latest && \
+ENV GOPATH="/opt/go"
+ENV PATH="$GOPATH/bin:$GOENV_ROOT/shims:$GOENV_ROOT/bin:$PATH"
+
+RUN mkdir -p /opt/go && \
+    git clone --depth=1 https://github.com/go-nv/goenv.git /opt/goenv && \
+    eval "$(goenv init -)" && \
+    GO_VER="$(goenv install --list | tr -d ' ' | grep -E '^1\.[0-9]+\.[0-9]+$' | tail -n1)" && \
+    test -n "${GO_VER}" && \
+    goenv install "${GO_VER}" && \
+    goenv global "${GO_VER}" && \
     go install github.com/go-task/task/v3/cmd/task@latest && \
     go install github.com/golang-migrate/migrate/v4/cmd/migrate@latest && \
     go install golang.org/x/tools/gopls@latest && \
@@ -24,98 +27,67 @@ RUN eval "$(goenv init -)" && \
     goenv rehash
 
 # ==============================================================================
-# Stage 2: python-builder - To build a specific Python version with pyenv
+# Stage 2: python-builder - Build Python 3.12 /opt/venv with uv
 # ==============================================================================
 FROM quay.io/fedora/fedora:latest AS python-builder
 
-# Install git and all dependencies required to build Python from source
-RUN dnf install -y \
-    git \
-    gcc \
-    make \
-    patch \
-    bzip2-devel \
-    libffi-devel \
-    openssl-devel \
-    readline-devel \
-    sqlite-devel \
-    xz-devel \
-    zlib-devel \
-    python3-devel && \
-    dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False \
+        curl \
+        ca-certificates \
+        gcc \
+        g++ \
+        python3-pip \
+    && dnf clean all
 
-# Clone the pyenv repository
-RUN git clone --depth=1 https://github.com/pyenv/pyenv.git /opt/pyenv
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+ENV PATH="/root/.local/bin:$PATH"
 
-# Use the pyenv command to install Python 3.
-ENV PYENV_ROOT="/opt/pyenv"
-ENV PATH="$PYENV_ROOT/bin:$PATH"
-ARG PYENV_VERSION="3.12"
-RUN pyenv install ${PYENV_VERSION} && \
-    pyenv global $(pyenv latest 3)
-
-# Create a virtual environment and install aider-chat into it
-RUN eval "$(pyenv init -)" && \
-    python -m venv /opt/venv && \
-    /opt/venv/bin/pip config --global set global.index-url https://pypi.flatt.tech/simple/ && \
-    /opt/venv/bin/pip install --upgrade pip setuptools wheel && \
-    /opt/venv/bin/pip install aider-chat google-cloud-aiplatform
+RUN UV_LINK_MODE=copy uv venv --python 3.12 /opt/venv && \
+    UV_CONCURRENT_REQUESTS=1 uv pip install --python /opt/venv/bin/python \
+        --index-url https://pypi.flatt.tech/simple/ \
+        --upgrade pip setuptools wheel && \
+    UV_CONCURRENT_REQUESTS=1 uv pip install --python /opt/venv/bin/python \
+        --index-url https://pypi.flatt.tech/simple/ \
+        aider-chat google-cloud-aiplatform
 
 # ==============================================================================
-# Stage 3: Final - The actual runtime environment
+# Stage 3: Final - Fedora runtime environment
 # ==============================================================================
-FROM quay.io/fedora/fedora:latest
-
-# --- Install Base System Packages and Google Cloud SDK ---
+FROM quay.io/fedora/fedora:latest AS runtime
 
 ARG dir="."
+
+RUN dnf update -y && \
+    dnf install -y --setopt=install_weak_deps=False \
+        mysql postgresql awscli libxcrypt-compat curl \
+    && dnf clean all
+
+RUN curl -sL https://taskfile.dev/install.sh | sh -s -- -b /usr/local/bin
+
 COPY ${dir}/entrypoint.sh /opt/entrypoint.sh
-RUN chmod +x /opt/entrypoint.sh
 COPY ${dir}/google-cloud-sdk.repo /etc/yum.repos.d/google-cloud-sdk.repo
+RUN chmod +x /opt/entrypoint.sh && \
+    bash -x /opt/entrypoint.sh install_package_groups && \
+    bash -x /opt/entrypoint.sh install_packages && \
+    bash -x /opt/entrypoint.sh install_google_cloud_sdk
 
-# Install base package first
-RUN dnf update -y && dnf install -y \
-    mysql postgresql awscli libxcrypt-compat && dnf clean all
-RUN bash -x /opt/entrypoint.sh install_package_groups
-RUN bash -x /opt/entrypoint.sh install_packages
-RUN bash -x /opt/entrypoint.sh install_google_cloud_sdk
-
-# --- Copy Tools from Builder Stages ---
-
-# Copy pyenv and the installed Python version from the python-builder stage
-COPY --from=python-builder /opt/pyenv /opt/pyenv
-
-# Copy the virtual environment containing aider-chat
+# Copy /opt/venv and uv Python runtime data from python-builder
 COPY --from=python-builder /opt/venv /opt/venv
+COPY --from=python-builder /root/.local/share/uv /root/.local/share/uv
 
-# Copy goenv from the go-builder stage
+# Copy goenv and Go binaries from go-builder
 COPY --from=go-builder /opt/goenv /opt/goenv
+COPY --from=go-builder /opt/go /opt/go
 
-# Copy Go binaries (like 'task') from the go-builder stage
-COPY --from=go-builder /root/go /root/go
+ENV LANG=ja_JP.UTF-8 \
+    PYENV_ROOT="" \
+    GOENV_ROOT="/opt/goenv" \
+    GOPATH="/opt/go"
+ENV PATH="/opt/venv/bin:$GOPATH/bin:$GOENV_ROOT/shims:$GOENV_ROOT/bin:$PATH"
 
-# --- Configure Environment Variables for All Tools ---
-
-ENV LANG=ja_JP.UTF-8
-
-# Set PYENV_ROOT for pyenv to work correctly
-ENV PYENV_ROOT="/opt/pyenv"
-
-# Set GOENV_ROOT for goenv to work correctly
-ENV GOENV_ROOT="/opt/goenv"
-
-# Set the PATH to include the venv, shims, pyenv bin, goenv shims, and goenv bin
-ENV PATH="/opt/venv/bin:$PYENV_ROOT/shims:$PYENV_ROOT/bin:$GOENV_ROOT/shims:$GOENV_ROOT/bin:$PATH"
-
-# Configure pyenv to initialize automatically for login shells for convenience
-RUN echo 'eval "$(pyenv init -)"' >> /etc/profile.d/pyenv.sh
-
-# Configure goenv to initialize automatically for login shells for convenience
-RUN echo 'eval "$(goenv init -)"' >> /etc/profile.d/goenv.sh
-
-# Use Takumi Guard as a security proxy to prevent PyPI supply chain attacks.
-RUN /opt/venv/bin/pip config --global set global.index-url https://pypi.flatt.tech/simple/
+RUN printf 'eval "$(goenv init -)"\n' > /etc/profile.d/goenv.sh && \
+    /opt/venv/bin/pip config --site set global.index-url https://pypi.flatt.tech/simple/
 
 WORKDIR /opt/go_project
 
-CMD ["bash"]
+CMD ["bash"]
