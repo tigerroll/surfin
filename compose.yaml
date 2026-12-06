@@ -76,6 +76,19 @@ services:
     networks:
       - surfin-network
 
+  rustfs:
+    container_name: rustfs
+    image: "docker.io/rustfs/rustfs:latest"
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # Web Console
+    environment:
+      RUSTFS_ACCESS_KEY: "sample"
+      RUSTFS_SECRET_KEY: "sample" # Use at least 8 characters
+      RUSTFS_CONSOLE_ENABLE: "true"
+    networks:
+      - surfin-network
+
   #otel-collector:
   #  container_name: otel-collector
   #  image: "otel/opentelemetry-collector-contrib:latest"

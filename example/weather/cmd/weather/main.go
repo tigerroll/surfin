@@ -20,6 +20,7 @@ import (
 	"github.com/tigerroll/surfin/pkg/batch/adapter/database/gorm/sqlite"
 	"github.com/tigerroll/surfin/pkg/batch/adapter/observability"
 	"github.com/tigerroll/surfin/pkg/batch/adapter/storage/gcs"
+	"github.com/tigerroll/surfin/pkg/batch/adapter/storage/s3"
 	"github.com/tigerroll/surfin/pkg/batch/adapter/webproxy"
 	"github.com/tigerroll/surfin/pkg/batch/core/config"
 	"github.com/tigerroll/surfin/pkg/batch/core/config/jsl"
@@ -108,6 +109,7 @@ func main() {
 		postgres.Module,
 		sqlite.Module,
 		gcs.Module,
+		s3.Module,
 		webproxy.Module,
 		observability.Module,
 	}

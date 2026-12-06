@@ -62,6 +62,14 @@ surfin:
       local: 
         type: "local"
         base_dir: "/tmp/surfin_batch_data"
+      s3:
+        type: "s3"
+        bucket_name: "sample"
+        endpoint: "http://rustfs:9000"
+        access_key: "sample"
+        secret_key: "sample"
+        region: "us-east-1"
+        use_path_style: true
       gcs:
         type: "gcs"
         bucket_name: "${GCS_BUCKET_NAME}"
